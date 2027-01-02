@@ -8,6 +8,7 @@
     },
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
+      "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "invalid_host": "[%key:common::config_flow::error::invalid_host%]",
       "pwd_and_ssh": "Please provide either password or SSH key file, not both",
       "pwd_or_ssh": "Please provide password or SSH key file",
@@ -24,6 +25,20 @@
           "mode": "The mode your router runs in. In access point mode, the list of DHCP leases is not used to find devices."
         },
         "description": "Set required parameters to connect to your router"
+      },
+      "reauth_confirm": {
+        "data": {
+          "password": "[%key:common::config_flow::data::password%]",
+          "ssh_key": "[%key:component::asuswrt::config::step::user::sections::more_options::data::ssh_key%]",
+          "username": "[%key:common::config_flow::data::username%]"
+        },
+        "data_description": {
+          "password": "[%key:component::asuswrt::config::step::user::data_description::password%]",
+          "ssh_key": "[%key:component::asuswrt::config::step::user::sections::more_options::data_description::ssh_key%]",
+          "username": "[%key:component::asuswrt::config::step::user::data_description::username%]"
+        },
+        "description": "Your router refused the saved credentials. Enter the current ones to reconnect.",
+        "title": "[%key:common::config_flow::title::reauth%]"
       },
       "reconfigure": {
         "data": {
@@ -146,6 +161,11 @@
       "uptime": {
         "name": "Uptime"
       }
+    }
+  },
+  "exceptions": {
+    "invalid_auth": {
+      "message": "The router refused the credentials"
     }
   },
   "options": {

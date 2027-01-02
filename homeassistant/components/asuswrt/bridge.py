@@ -1,7 +1,8 @@
 """aioasuswrt and AsusRouter bridge classes."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager
 import functools
 import logging
 from typing import Any, NamedTuple, override
@@ -11,8 +12,10 @@ from aiohttp import ClientSession, CookieJar
 from asusrouter import AsusRouter, AsusRouterError
 from asusrouter.config import ARConfigKey
 from asusrouter.config.connection import ARConnectionConfigKey
+from asusrouter.error import AsusRouterAccessError
 from asusrouter.modules.clients import ARClient, ARClientsSourceUniversal
 from asusrouter.modules.clock import ARClockSourceUniversal
+from asusrouter.modules.common.access import ARAccessError
 from asusrouter.modules.common.metrics import ARMetricType
 from asusrouter.modules.source import ARDataSource
 from asusrouter.modules.sysinfo import ARSysInfoSourceUniversal, ARSysInfoType
@@ -20,6 +23,7 @@ from asusrouter.modules.system_status import ARSystemStatusSource, ARSystemType
 from asusrouter.modules.temperature import ARTemperatureSourceUniversal
 from asusrouter.modules.traffic import ARTrafficSource, ARTrafficType
 from asusrouter.tools.identifiers import MacAddress
+from asyncssh import PermissionDenied
 
 from homeassistant.const import (
     CONF_HOST,
@@ -30,6 +34,7 @@ from homeassistant.const import (
     CONF_USERNAME,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -39,6 +44,7 @@ from .const import (
     CONF_REQUIRE_IP,
     CONF_SSH_KEY,
     DEFAULT_DNSMASQ,
+    DOMAIN,
     KEY_METHOD,
     KEY_SENSORS,
     PROTOCOL_HTTP,
@@ -81,6 +87,24 @@ class WrtDevice(NamedTuple):
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@contextmanager
+def handle_refused_credentials() -> Iterator[None]:
+    """Raise an authentication error only if the router refused the credentials."""
+    try:
+        yield
+    except (AsusRouterAccessError, PermissionDenied) as ex:
+        # Others, like a login lockout, do not mean that the credentials are wrong
+        if (
+            isinstance(ex, AsusRouterAccessError)
+            and ex.error is not ARAccessError.CREDENTIALS
+        ):
+            raise
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="invalid_auth"
+        ) from ex
+
 
 type _FuncType[_T] = Callable[
     [_T],
@@ -251,7 +275,8 @@ class AsusWrtLegacyBridge(AsusWrtBridge):
     @override
     async def async_connect(self) -> None:
         """Connect to the device."""
-        await self._api.connection.async_connect()
+        with handle_refused_credentials():
+            await self._api.connection.async_connect()
 
         # get main router properties
         if self._label_mac is None:
@@ -406,7 +431,9 @@ class AsusWrtHttpBridge(AsusWrtBridge):
     @override
     async def async_connect(self) -> None:
         """Connect to the device."""
-        if not await self._api.async_connect():
+        with handle_refused_credentials():
+            connected = await self._api.async_connect()
+        if not connected:
             raise AsusRouterError("Cannot connect to the device")
 
         # get main router properties
@@ -435,7 +462,8 @@ class AsusWrtHttpBridge(AsusWrtBridge):
     async def _get_data(self, source: ARDataSource, force: bool = False) -> Any:
         """Get data from the device."""
         try:
-            data = await self._api.async_fetch_data(source, force=force)
+            with handle_refused_credentials():
+                data = await self._api.async_fetch_data(source, force=force)
         except AsusRouterError as ex:
             raise UpdateFailed(ex) from ex
         return (data or {}).get(source) or {}
@@ -455,7 +483,8 @@ class AsusWrtHttpBridge(AsusWrtBridge):
     @override
     async def async_get_connected_devices(self) -> dict[str, WrtDevice]:
         """Get list of connected devices."""
-        data = await self._api.async_fetch_data(ARClientsSourceUniversal)
+        with handle_refused_credentials():
+            data = await self._api.async_fetch_data(ARClientsSourceUniversal)
         clients: dict[MacAddress, ARClient] | None = (data or {}).get(
             ARClientsSourceUniversal
         )

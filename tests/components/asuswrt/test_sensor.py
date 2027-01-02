@@ -1,13 +1,20 @@
 """Tests for the AsusWrt sensor."""
 
 from datetime import timedelta
+from typing import Any
+from unittest.mock import MagicMock
 
 from asusrouter import AsusRouterError
+from asusrouter.error import AsusRouterAccessError
+from asusrouter.modules.clients import ARClientsSource
 from asusrouter.modules.clock import ARClockSource
+from asusrouter.modules.common.access import ARAccessError
+from asusrouter.modules.source import ARDataSource
 from asusrouter.modules.sysinfo import ARSysInfoSource
 from asusrouter.modules.system_status import ARSystemStatusSource, ARSystemType
 from asusrouter.modules.temperature import ARTemperatureSource
 from asusrouter.modules.traffic import ARTrafficSource
+from asyncssh import PermissionDenied
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -26,7 +33,7 @@ from homeassistant.components.asuswrt.const import (
     SENSORS_UPTIME,
 )
 from homeassistant.components.device_tracker import CONF_CONSIDER_HOME
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import (
     CONF_PROTOCOL,
     STATE_HOME,
@@ -39,6 +46,7 @@ from homeassistant.util import slugify
 
 from .common import (
     CONFIG_DATA_HTTP,
+    CONFIG_DATA_SSH,
     CONFIG_DATA_TELNET,
     HOST,
     MOCK_MACS,
@@ -506,7 +514,12 @@ async def test_connect_fail_legacy(
 
 @pytest.mark.parametrize(
     "side_effect",
-    [AsusRouterError, None],
+    [
+        AsusRouterError,
+        # A login lockout does not mean that the credentials are wrong
+        AsusRouterAccessError(error=ARAccessError.TRY_AGAIN),
+        None,
+    ],
 )
 async def test_connect_fail_http(
     hass: HomeAssistant, connect_http, side_effect
@@ -527,6 +540,69 @@ async def test_connect_fail_http(
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     assert config_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_auth_failed_legacy(
+    hass: HomeAssistant, connect_legacy: MagicMock
+) -> None:
+    """Test refused SSH credentials start a reauthentication."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA_SSH)
+    config_entry.add_to_hass(hass)
+    connect_legacy.return_value.connection.async_connect.side_effect = PermissionDenied(
+        "Permission denied"
+    )
+
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.error_reason_translation_key == "invalid_auth"
+    assert len(list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+
+async def test_auth_failed_http(hass: HomeAssistant, connect_http: MagicMock) -> None:
+    """Test refused HTTP credentials start a reauthentication."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA_HTTP)
+    config_entry.add_to_hass(hass)
+    connect_http.return_value.async_connect.side_effect = AsusRouterAccessError(
+        error=ARAccessError.CREDENTIALS
+    )
+
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.error_reason_translation_key == "invalid_auth"
+    assert len(list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+
+@pytest.mark.parametrize("source_type", [ARClientsSource, ARClockSource])
+@pytest.mark.usefixtures("connect_http_sens_detect")
+async def test_auth_failed_polling_http(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    connect_http: MagicMock,
+    source_type: type[ARDataSource],
+) -> None:
+    """Test credentials refused while polling start only one reauthentication."""
+    config_entry = MockConfigEntry(domain=DOMAIN, data=CONFIG_DATA_HTTP)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    fetch_data = connect_http.return_value.async_fetch_data.side_effect
+
+    def refuse_source(source: ARDataSource, *args: Any, **kwargs: Any) -> Any:
+        if type(source) is source_type:
+            raise AsusRouterAccessError(error=ARAccessError.CREDENTIALS)
+        return fetch_data(source, *args, **kwargs)
+
+    connect_http.return_value.async_fetch_data.side_effect = refuse_source
+    for _ in range(2):
+        freezer.tick(timedelta(seconds=30))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    assert len(list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
 
 
 async def _test_sensors_polling_fails(

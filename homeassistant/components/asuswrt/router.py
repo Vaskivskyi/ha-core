@@ -13,7 +13,7 @@ from homeassistant.components.device_tracker import (
     DOMAIN as TRACKER_DOMAIN,
 )
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import (
     CONNECTION_NETWORK_MAC,
@@ -242,7 +242,9 @@ class AsusWrtRouter:
         _LOGGER.debug("Checking devices for ASUS router %s", self.host)
         try:
             wrt_devices = await self._api.async_get_connected_devices()
-        except (OSError, AsusRouterError) as exc:
+        except (OSError, AsusRouterError, ConfigEntryAuthFailed) as exc:
+            if isinstance(exc, ConfigEntryAuthFailed):
+                self._entry.async_start_reauth(self.hass)
             if not self._connect_error:
                 self._connect_error = True
                 _LOGGER.error(

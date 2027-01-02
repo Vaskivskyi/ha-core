@@ -1,5 +1,6 @@
 """Config flow to configure the AsusWrt integration."""
 
+from collections.abc import Mapping
 import logging
 import os
 import socket
@@ -24,6 +25,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import SectionConfig, section
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.schema_config_entry_flow import (
     SchemaCommonFlowHandler,
     SchemaFlowFormStep,
@@ -58,6 +60,7 @@ ALLOWED_PROTOCOL = [
 ]
 
 RESULT_CONN_ERROR = "cannot_connect"
+RESULT_INVALID_AUTH = "invalid_auth"
 RESULT_SUCCESS = "success"
 RESULT_UNKNOWN = "unknown"
 
@@ -87,6 +90,15 @@ RECONFIGURE_SCHEMA = probatio.Schema(
         ),
     }
 )
+
+REAUTH_SCHEMA = probatio.Schema(
+    {
+        probatio.Required(CONF_USERNAME): str,
+        probatio.Optional(probatio.Secret(CONF_PASSWORD)): str,
+    }
+)
+
+REAUTH_SCHEMA_SSH = REAUTH_SCHEMA.extend({probatio.Optional(CONF_SSH_KEY): str})
 
 OPTIONS_SCHEMA = probatio.Schema(
     {
@@ -201,6 +213,9 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
         try:
             await api.async_connect()
 
+        except ConfigEntryAuthFailed:
+            error = RESULT_INVALID_AUTH
+
         except AsusRouterError, OSError:
             _LOGGER.error(
                 "Error connecting to the AsusWrt router at %s using protocol %s",
@@ -295,12 +310,7 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
             } | user_input
             error, unique_id = await self._async_validate_input(data)
             if error is None:
-                await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_mismatch()
-                # A loaded entry is reloaded by its update listener
-                if entry.update_listeners:
-                    return self.async_update_and_abort(entry, data=data)
-                return self.async_update_reload_and_abort(entry, data=data)
+                return await self._async_update_entry(entry, data, unique_id)
             errors[CONF_BASE] = error
             suggested_values = data
         else:
@@ -322,6 +332,59 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle credentials refused by the router."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for new credentials."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            data = {
+                key: value
+                for key, value in entry.data.items()
+                if key not in (CONF_PASSWORD, CONF_SSH_KEY)
+            } | user_input
+            error, unique_id = await self._async_validate_input(data)
+            if error is None:
+                return await self._async_update_entry(entry, data, unique_id)
+            errors[CONF_BASE] = error
+
+        suggested_values = {
+            key: value
+            for key, value in (user_input or entry.data).items()
+            if key != CONF_PASSWORD
+        }
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(
+                REAUTH_SCHEMA_SSH
+                if entry.data[CONF_PROTOCOL] == PROTOCOL_SSH
+                else REAUTH_SCHEMA,
+                suggested_values,
+            ),
+            errors=errors,
+        )
+
+    async def _async_update_entry(
+        self, entry: AsusWrtConfigEntry, data: dict[str, Any], unique_id: str | None
+    ) -> ConfigFlowResult:
+        """Update the entry of the same router and reload it once."""
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_mismatch()
+        if not entry.update_listeners:
+            return self.async_update_reload_and_abort(entry, data=data)
+        # The update listener of a loaded entry only reloads it on new data
+        if data == entry.data:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_update_and_abort(entry, data=data)
 
     async def _async_validate_input(
         self, user_input: dict[str, Any]

@@ -6,6 +6,9 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from asusrouter import AsusRouterError
+from asusrouter.error import AsusRouterAccessError
+from asusrouter.modules.common.access import ARAccessError
+from asyncssh import PermissionDenied
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -389,6 +392,7 @@ async def test_abort_invalid_unique_id(hass: HomeAssistant, connect_legacy) -> N
     ("side_effect", "error"),
     [
         (OSError, "cannot_connect"),
+        (PermissionDenied("Permission denied"), "invalid_auth"),
         (TypeError, "unknown"),
         (None, "cannot_connect"),
     ],
@@ -433,6 +437,7 @@ async def test_on_connect_legacy_failed(
     ("side_effect", "error"),
     [
         (AsusRouterError, "cannot_connect"),
+        (AsusRouterAccessError(error=ARAccessError.CREDENTIALS), "invalid_auth"),
         (TypeError, "unknown"),
         (None, "cannot_connect"),
     ],
@@ -742,6 +747,11 @@ async def test_reconfigure_invalid_host(
     ("side_effect", "error"),
     [
         pytest.param(AsusRouterError, "cannot_connect", id="cannot_connect"),
+        pytest.param(
+            AsusRouterAccessError(error=ARAccessError.CREDENTIALS),
+            "invalid_auth",
+            id="invalid_auth",
+        ),
         pytest.param(TypeError, "unknown", id="unknown"),
         pytest.param(None, "cannot_connect", id="not_connected"),
     ],
@@ -750,7 +760,7 @@ async def test_reconfigure_invalid_host(
 async def test_reconfigure_connection_errors(
     hass: HomeAssistant,
     connect_http: MagicMock,
-    side_effect: type[Exception] | None,
+    side_effect: Exception | type[Exception] | None,
     error: str,
 ) -> None:
     """Test reconfigure shows connection errors and can recover."""
@@ -799,6 +809,132 @@ async def test_reconfigure_unique_id_mismatch(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         user_input={**CONFIG_DATA, CONF_MORE_OPTIONS: {}, CONF_HOST: "192.168.1.2"},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "unique_id_mismatch"
+    assert entry.data == CONFIG_DATA_HTTP
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "error"),
+    [
+        pytest.param(AsusRouterError, "cannot_connect", id="cannot_connect"),
+        pytest.param(
+            AsusRouterAccessError(error=ARAccessError.CREDENTIALS),
+            "invalid_auth",
+            id="invalid_auth",
+        ),
+        pytest.param(TypeError, "unknown", id="unknown"),
+    ],
+)
+@pytest.mark.usefixtures("patch_setup_entry")
+async def test_reauth(
+    hass: HomeAssistant,
+    connect_http: MagicMock,
+    side_effect: Exception | type[Exception],
+    error: str,
+) -> None:
+    """Test reauthentication shows errors and can recover."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=CONFIG_DATA_HTTP, unique_id=ROUTER_MAC_ADDR, minor_version=3
+    )
+    entry.add_to_hass(hass)
+    user_input = {CONF_USERNAME: "new_user", CONF_PASSWORD: "new_pwd"}
+
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {}
+    # The saved password must not reach the frontend
+    assert {key: key.description for key in result["data_schema"].schema} == {
+        CONF_USERNAME: {"suggested_value": "user"},
+        CONF_PASSWORD: None,
+    }
+
+    connect_http.return_value.async_connect.side_effect = side_effect
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=user_input
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {CONF_BASE: error}
+
+    connect_http.return_value.async_connect.side_effect = None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input=user_input
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == {**CONFIG_DATA_HTTP, **user_input}
+
+
+@pytest.mark.usefixtures("connect_legacy", "patch_setup_entry")
+async def test_reauth_ssh_key_to_password(hass: HomeAssistant) -> None:
+    """Test reauthentication can replace the SSH key with a password."""
+    data = {**CONFIG_DATA, CONF_PROTOCOL: PROTOCOL_SSH, CONF_MODE: MODE_AP}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={k: v for k, v in data.items() if k != CONF_PASSWORD}
+        | {CONF_SSH_KEY: SSH_KEY},
+        unique_id=ROUTER_MAC_ADDR,
+        minor_version=3,
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={CONF_USERNAME: "user", CONF_PASSWORD: "pwd"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == data
+
+
+@pytest.mark.parametrize("password", ["pwd", "new_pwd"])
+@pytest.mark.usefixtures("connect_http_sens_detect")
+async def test_reauth_reloads_once(
+    hass: HomeAssistant, connect_http: MagicMock, password: str
+) -> None:
+    """Test a loaded entry is reloaded once, also with the same credentials."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=CONFIG_DATA_HTTP, unique_id=ROUTER_MAC_ADDR
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    connect_http.reset_mock()
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={CONF_USERNAME: "user", CONF_PASSWORD: password}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == password
+    assert entry.state is ConfigEntryState.LOADED
+    # One connection to validate the input and one by the reloaded entry
+    assert connect_http.return_value.async_connect.await_count == 2
+
+
+@pytest.mark.usefixtures("connect_http", "patch_setup_entry")
+async def test_reauth_unique_id_mismatch(hass: HomeAssistant) -> None:
+    """Test reauthenticating with a different router aborts."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=CONFIG_DATA_HTTP,
+        unique_id="11:22:33:44:55:66",
+        minor_version=3,
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={CONF_USERNAME: "user", CONF_PASSWORD: "new_pwd"}
     )
 
     assert result["type"] is FlowResultType.ABORT
