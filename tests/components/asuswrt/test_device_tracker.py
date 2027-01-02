@@ -1,7 +1,7 @@
 """Tests for the AsusWrt device tracker."""
 
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from aioasuswrt.asuswrt import Device as LegacyDevice
 from asusrouter.modules.clients import (
@@ -11,13 +11,18 @@ from asusrouter.modules.clients import (
 )
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    snapshot_platform,
+)
+from syrupy.assertion import SnapshotAssertion
 
 from homeassistant.components import device_tracker
 from homeassistant.components.asuswrt.const import CONF_TRACK_UNKNOWN, DOMAIN
 from homeassistant.components.device_tracker import CONF_CONSIDER_HOME
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_PROTOCOL, STATE_HOME, STATE_NOT_HOME
+from homeassistant.const import CONF_PROTOCOL, STATE_HOME, STATE_NOT_HOME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -314,3 +319,21 @@ async def test_update_of_another_router(
 
     assert (state := hass.states.get(entity_id))
     assert state.last_reported == last_reported
+
+
+@pytest.mark.usefixtures("connect_http", "entity_registry_enabled_by_default")
+async def test_entities(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test the device tracker entities."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=CONFIG_DATA_HTTP, unique_id=ROUTER_MAC_ADDR
+    )
+    entry.add_to_hass(hass)
+    with patch("homeassistant.components.asuswrt.PLATFORMS", [Platform.DEVICE_TRACKER]):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    await snapshot_platform(hass, entity_registry, snapshot, entry.entry_id)

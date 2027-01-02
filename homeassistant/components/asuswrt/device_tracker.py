@@ -72,6 +72,7 @@ class AsusWrtDevice(ScannerEntity):
     """Representation of a AsusWrt device."""
 
     _attr_should_poll = False
+    _attr_translation_key = "device_tracker"
 
     def __init__(self, router: AsusWrtRouter, device: AsusWrtDevInfo) -> None:
         """Initialize a AsusWrt device."""
@@ -115,12 +116,6 @@ class AsusWrtDevice(ScannerEntity):
     def hostname(self) -> str | None:
         """Return the hostname of device."""
         return self._device.name
-
-    @property
-    @override
-    def icon(self) -> str:
-        """Return device icon."""
-        return "mdi:lan-connect" if self._device.is_connected else "mdi:lan-disconnect"
 
     @property
     @override

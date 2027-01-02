@@ -75,9 +75,7 @@ rules:
   entity-disabled-by-default: done
   entity-translations: done
   exception-translations: todo
-  icon-translations:
-    status: todo
-    comment: This integration sets the device tracker icon with the icon property instead of icon translations.
+  icon-translations: done
   reconfiguration-flow: done
   repair-issues:
     status: exempt

@@ -1,5 +1,13 @@
 {
   "entity": {
+    "device_tracker": {
+      "device_tracker": {
+        "default": "mdi:lan-connect",
+        "state": {
+          "not_home": "mdi:lan-disconnect"
+        }
+      }
+    },
     "sensor": {
       "cpu_core_usage": {
         "default": "mdi:cpu-32-bit"
