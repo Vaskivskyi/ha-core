@@ -94,6 +94,9 @@ DEFAULT_NAME = "Generic Thermostat"
 CONF_INITIAL_HVAC_MODE = "initial_hvac_mode"
 CONF_TARGET_TEMP = "target_temp"
 
+# Absorbs float rounding at the tolerance limits (15.1 - 0.3 < 14.8)
+TOLERANCE_EPSILON = 1e-9
+
 
 PRESETS_SCHEMA: VolDictType = {
     probatio.Optional(v): probatio.Coerce(float) for v in CONF_PRESETS.values()
@@ -616,8 +619,15 @@ class GenericThermostat(RestoreClimate):
                 return
 
             assert self._cur_temp is not None and self._target_temp is not None
-            too_cold = self._target_temp > self._cur_temp + self._cold_tolerance
-            too_hot = self._target_temp < self._cur_temp - self._hot_tolerance
+            # Turning on is strict and turning off is inclusive, so a reading at a
+            # limit never makes the device cycle, even with zero tolerances
+            epsilon = (
+                TOLERANCE_EPSILON if self._is_device_active else -TOLERANCE_EPSILON
+            )
+            too_cold = (
+                self._cur_temp < self._target_temp - self._cold_tolerance + epsilon
+            )
+            too_hot = self._cur_temp > self._target_temp + self._hot_tolerance - epsilon
             now = dt_util.utcnow()
 
             if self._is_device_active:

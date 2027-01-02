@@ -1790,12 +1790,12 @@ async def test_zero_tolerances(hass: HomeAssistant) -> None:
     await common.async_set_temperature(hass, 25)
     assert len(calls) == 0
 
-    # if the switch is on, it should remain on
+    # if the switch is on, it should turn off
     calls = _setup_switch(hass, True)
     _setup_sensor(hass, 25)
     await hass.async_block_till_done()
     await common.async_set_temperature(hass, 25)
-    assert len(calls) == 0
+    assert [call.service for call in calls] == [HomeAssistantService.TURN_OFF]
 
 
 async def test_custom_setup_params(hass: HomeAssistant) -> None:
@@ -2645,3 +2645,219 @@ async def test_stale_context_not_used_as_parent(
     # The keepalive call's context should have no parent,
     # because the original context expired long ago
     assert calls[0].context.parent_id is None
+
+
+async def _setup_thermostat_with_tolerances(
+    hass: HomeAssistant,
+    hvac_mode: HVACMode,
+    target: float,
+    cold_tolerance: float,
+    hot_tolerance: float,
+) -> None:
+    """Set up a thermostat with the given tolerances."""
+    hass.config.units = METRIC_SYSTEM
+    assert await async_setup_component(
+        hass,
+        CLIMATE_DOMAIN,
+        {
+            "climate": {
+                "platform": "generic_thermostat",
+                "name": "test",
+                "cold_tolerance": cold_tolerance,
+                "hot_tolerance": hot_tolerance,
+                "target_temp": target,
+                "heater": ENT_SWITCH,
+                "target_sensor": ENT_SENSOR,
+                "ac_mode": hvac_mode == HVACMode.COOL,
+                "initial_hvac_mode": hvac_mode,
+            }
+        },
+    )
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("hvac_mode", "target", "cold", "hot", "is_on", "temp", "services"),
+    [
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.5,
+            0.5,
+            False,
+            21.5,
+            [],
+            id="heat_stays_off_at_cold_limit",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.5,
+            0.5,
+            False,
+            21.4,
+            [HomeAssistantService.TURN_ON],
+            id="heat_on_below_cold_limit",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.5,
+            0.5,
+            True,
+            22.5,
+            [HomeAssistantService.TURN_OFF],
+            id="heat_off_at_hot_limit",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.5,
+            0.5,
+            True,
+            22.4,
+            [],
+            id="heat_stays_on_below_hot_limit",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.5,
+            0,
+            True,
+            22.0,
+            [HomeAssistantService.TURN_OFF],
+            id="heat_off_at_target_without_hot_tolerance",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0,
+            0,
+            True,
+            22.0,
+            [HomeAssistantService.TURN_OFF],
+            id="heat_off_at_target_without_tolerances",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0,
+            0,
+            False,
+            22.0,
+            [],
+            id="heat_stays_off_at_target_without_tolerances",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0.5,
+            0.5,
+            False,
+            25.5,
+            [],
+            id="cool_stays_off_at_hot_limit",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0.5,
+            0.5,
+            False,
+            25.6,
+            [HomeAssistantService.TURN_ON],
+            id="cool_on_above_hot_limit",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0.5,
+            0.5,
+            True,
+            24.5,
+            [HomeAssistantService.TURN_OFF],
+            id="cool_off_at_cold_limit",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0.5,
+            0.5,
+            True,
+            24.6,
+            [],
+            id="cool_stays_on_above_cold_limit",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0,
+            0,
+            True,
+            25.0,
+            [HomeAssistantService.TURN_OFF],
+            id="cool_off_at_target_without_tolerances",
+        ),
+        pytest.param(
+            HVACMode.COOL,
+            25,
+            0,
+            0,
+            False,
+            25.0,
+            [],
+            id="cool_stays_off_at_target_without_tolerances",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            15.3,
+            0.3,
+            0.3,
+            True,
+            15.6,
+            [HomeAssistantService.TURN_OFF],
+            id="heat_off_at_hot_limit_float_rounding",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            15.3,
+            0.1,
+            0.3,
+            False,
+            15.2,
+            [],
+            id="heat_stays_off_at_cold_limit_float_rounding",
+        ),
+        pytest.param(
+            HVACMode.HEAT,
+            22,
+            0.4999995,
+            0.5,
+            False,
+            21.5,
+            [HomeAssistantService.TURN_ON],
+            id="heat_on_just_below_cold_limit",
+        ),
+    ],
+)
+async def test_strict_turn_on_and_inclusive_turn_off(
+    hass: HomeAssistant,
+    hvac_mode: HVACMode,
+    target: float,
+    cold: float,
+    hot: float,
+    is_on: bool,
+    temp: float,
+    services: list[str],
+) -> None:
+    """Test turning on only beyond a tolerance limit and turning off at it."""
+    _setup_sensor(hass, target)
+    calls = _setup_switch(hass, is_on)
+    await _setup_thermostat_with_tolerances(hass, hvac_mode, target, cold, hot)
+    # Without a tolerance the target itself is a limit, so an active device
+    # may already be turned off during the setup
+    calls.clear()
+    _setup_sensor(hass, temp)
+    await hass.async_block_till_done()
+    assert [call.service for call in calls] == services
