@@ -28,7 +28,9 @@ rules:
   has-entity-name: todo
   runtime-data: done
   test-before-configure: done
-  test-before-setup: done
+  test-before-setup:
+    status: todo
+    comment: This integration raises ConfigEntryNotReady for authentication errors instead of ConfigEntryAuthFailed.
   unique-config-entry: done
 
   # Silver

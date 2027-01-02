@@ -894,6 +894,25 @@ async def test_reauth_ssh_key_to_password(hass: HomeAssistant) -> None:
     assert entry.data == data
 
 
+@pytest.mark.usefixtures("connect_http", "patch_setup_entry")
+async def test_reauth_without_unique_id(hass: HomeAssistant) -> None:
+    """Test reauthentication of an entry added before the router reported its MAC."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=CONFIG_DATA_HTTP, unique_id=None, minor_version=3
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={CONF_USERNAME: "user", CONF_PASSWORD: "new_pwd"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == {**CONFIG_DATA_HTTP, CONF_PASSWORD: "new_pwd"}
+    assert entry.unique_id is None
+
+
 @pytest.mark.parametrize("password", ["pwd", "new_pwd"])
 @pytest.mark.usefixtures("connect_http_sens_detect")
 async def test_reauth_reloads_once(

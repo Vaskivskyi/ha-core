@@ -310,7 +310,9 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
             } | user_input
             error, unique_id = await self._async_validate_input(data)
             if error is None:
-                return await self._async_update_entry(entry, data, unique_id)
+                await self.async_set_unique_id(unique_id)
+                self._abort_if_unique_id_mismatch()
+                return self._async_update_entry(entry, data)
             errors[CONF_BASE] = error
             suggested_values = data
         else:
@@ -354,7 +356,11 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
             } | user_input
             error, unique_id = await self._async_validate_input(data)
             if error is None:
-                return await self._async_update_entry(entry, data, unique_id)
+                # An entry added without a MAC address has nothing to compare
+                if entry.unique_id is not None:
+                    await self.async_set_unique_id(unique_id)
+                    self._abort_if_unique_id_mismatch()
+                return self._async_update_entry(entry, data)
             errors[CONF_BASE] = error
 
         suggested_values = {
@@ -373,12 +379,11 @@ class AsusWrtFlowHandler(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_update_entry(
-        self, entry: AsusWrtConfigEntry, data: dict[str, Any], unique_id: str | None
+    @callback
+    def _async_update_entry(
+        self, entry: AsusWrtConfigEntry, data: dict[str, Any]
     ) -> ConfigFlowResult:
-        """Update the entry of the same router and reload it once."""
-        await self.async_set_unique_id(unique_id)
-        self._abort_if_unique_id_mismatch()
+        """Update the entry and reload it once."""
         if not entry.update_listeners:
             return self.async_update_reload_and_abort(entry, data=data)
         # The update listener of a loaded entry only reloads it on new data
